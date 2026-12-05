@@ -92,6 +92,28 @@ def test_get_device_rooms_uses_first_output_and_includes_room_devices():
     }
 
 
+def test_get_device_rooms_includes_motion_sensors_with_a_room():
+    data = {
+        **ENTRY_DATA,
+        "motion": [
+            {"device_id": "WMS", "name": "Hall motion", "address": 40, "room_id": "r-garage"},
+            {"device_id": "NOROOM", "name": "Old cache", "address": 41},
+            {"device_id": "TEKNIK", "name": "Same id as a light", "address": 42, "room_id": "r-vardag"},
+        ],
+    }
+    rooms = get_device_rooms(data)
+    assert rooms["WMS"] == "r-garage"
+    assert "NOROOM" not in rooms
+    assert rooms["TEKNIK"] == "r-garage"  # an output's own room is not overridden
+
+
+async def test_sync_moves_a_motion_sensor_to_its_plejd_room_area():
+    hass = _hass([_device("d1", "WMS", "vardagsrum")])
+    data = {**ENTRY_DATA, "motion": [{"device_id": "WMS", "name": "Hall", "address": 40, "room_id": "r-garage"}]}
+    await async_sync_areas(hass, _entry(data))
+    assert hass.device_registry.devices["d1"].area_id == "garage"
+
+
 async def test_first_sync_moves_devices_to_their_plejd_room_area():
     hass = _hass(
         [_device("d1", "TEKNIK", "vardagsrum"), _device("d2", "FONSTER", "badrum"), _device("d3", "ODD", "kok")]

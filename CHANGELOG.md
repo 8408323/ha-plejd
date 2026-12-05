@@ -8,6 +8,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Area sync now also moves WMS-01 motion sensors to the Home Assistant area that
+  matches their Plejd room, like lights and relays already are. Input-only
+  devices (remotes without an output) are still not synced (#141).
 - The Plejd dashboard has a new look, shared with the other Villa panels. A
   green hero at the top says how many lights are on right now and in which
   rooms, with lights on, rooms lit and scenes as small tiles. Chips show
