@@ -6,6 +6,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- TRM-01 thermostats now show their real target temperature, room
+  temperature, preset and whether they are heating. The values are read from
+  the state reports Plejd already sends, so there is no extra polling. Before,
+  the target was a fixed 21 °C placeholder and the room temperature was empty.
+  Min and max come from the thermostat's limits in the Plejd app, and the step
+  is 1 °C because the thermostat reports whole degrees (#156, by @audun-v).
+
 ## [0.15.0] - 2026-12-05
 
 ### Changed
