@@ -38,6 +38,13 @@ All notable changes to this project are documented here. The format follows
 - A gateway socket that drops while the keep-alive ping is sent no longer logs a
   warning with a full traceback. It is logged as a short info line and the
   gateway reconnects as before.
+- Short internet outages no longer flip every Plejd entity to `unavailable` for a
+  second or two (which polluted history and triggered automations). When the
+  gateway or BLE link drops, entities now stay available for 30 s while the
+  integration reconnects, and only go unavailable (with one warning in the log)
+  if nothing reconnects in that time. Commands sent during the gap still fail
+  with an error. Each drop is logged at info level with the transport and, for
+  the gateway, the websocket close code.
 
 ## [0.14.3] - 2026-11-22
 

@@ -571,6 +571,16 @@ async def test_disconnect_is_idempotent():
     await conn.disconnect()  # no error second time
 
 
+async def test_close_code_reports_the_socket_close_code():
+    ws = _FakeWS()
+    ws.close_code = 1006
+    conn = _conn(ws)
+    assert conn.close_code is None  # never connected
+    await conn.connect()
+    assert conn.close_code == 1006
+    await conn.disconnect()
+
+
 async def test_connect_cancels_leftover_tasks():
     conn = _conn(_FakeWS())
 

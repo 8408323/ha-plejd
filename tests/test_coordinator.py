@@ -652,9 +652,9 @@ async def test_disconnect_marks_unavailable_and_reconnects(monkeypatch):
     monkeypatch.setattr(coordinator_mod.asyncio, "sleep", _fake_sleep)
     client.is_connected = False
     c._connection._handle_disconnect(client)  # bleak signals the drop
-    assert c.available is False
+    assert c._connected is False and c.available is True  # within the grace period
     await c._reconnect_task
-    assert c.available is True
+    assert c._connected is True and c.available is True
 
 
 def test_spawn_prefers_hass_background_task():
@@ -783,6 +783,125 @@ async def test_a_drop_with_no_reconnect_running_starts_one(monkeypatch):
     spawned[0].close()
 
 
+class _Timers:
+    def __init__(self):
+        self.pending: list[dict] = []
+
+    def __call__(self, hass, delay, action):
+        timer = {"delay": delay, "action": action, "cancelled": False}
+        self.pending.append(timer)
+
+        def _cancel():
+            timer["cancelled"] = True
+
+        return _cancel
+
+    @property
+    def live(self):
+        return [t for t in self.pending if not t["cancelled"]]
+
+
+async def _gateway_coordinator(monkeypatch):
+    monkeypatch.setattr(coordinator_mod, "PlejdGatewayConnection", _FakeGateway)
+    timers = _Timers()
+    monkeypatch.setattr(coordinator_mod, "async_call_later", timers)
+    hass = _hass()
+    hass.session = object()
+    c = PlejdCoordinator(hass, _gateway_entry())
+    await c.async_start()
+    timers.pending.clear()  # drop the startup timers; the tests only look at the grace timer
+    notified = []
+    monkeypatch.setattr(c, "_notify_outputs", lambda: notified.append(1))
+    spawned = []
+    monkeypatch.setattr(c, "_spawn", lambda coro: spawned.append(coro) or "TASK")
+    return c, timers, notified, spawned
+
+
+async def test_drop_keeps_entities_available_during_grace_and_logs_info(monkeypatch, caplog):
+    import logging
+
+    c, timers, notified, spawned = await _gateway_coordinator(monkeypatch)
+    c._gateway.connected = False
+    with caplog.at_level(logging.INFO, logger=coordinator_mod._LOGGER.name):
+        c._handle_disconnect()
+    assert c.available is True and c.active_transport is None
+    assert notified == []  # no state write pushed for the blip
+    assert [t["delay"] for t in timers.live] == [coordinator_mod.RECONNECT_GRACE_SECONDS]
+    records = [r for r in caplog.records if "transport dropped" in r.getMessage()]
+    assert [r.levelno for r in records] == [logging.INFO]
+    assert "gateway" in records[0].getMessage() and "1006" in records[0].getMessage()
+    spawned[0].close()
+
+
+async def test_reconnect_within_grace_never_flips_unavailable(monkeypatch):
+    c, timers, notified, spawned = await _gateway_coordinator(monkeypatch)
+    c._gateway.connected = False
+    c._handle_disconnect()
+    spawned[0].close()
+    c._gateway.connected = True
+    await c._async_connect_gateway()
+    assert timers.live == [] and c.available is True and c._grace_unsub is None
+    assert c.active_transport == "gateway"
+
+
+async def test_no_reconnect_marks_unavailable_after_grace_and_warns(monkeypatch, caplog):
+    import logging
+
+    c, timers, notified, spawned = await _gateway_coordinator(monkeypatch)
+    c._gateway.connected = False
+    c._handle_disconnect()
+    spawned[0].close()
+    with caplog.at_level(logging.WARNING, logger=coordinator_mod._LOGGER.name):
+        timers.live[0]["action"](None)
+    assert c.available is False and c._grace_unsub is None
+    assert notified == [1]
+    assert [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING] == [
+        "Plejd unavailable: no transport reconnected within 30 s"
+    ]
+
+
+async def test_repeated_drops_do_not_stack_timers(monkeypatch):
+    c, timers, notified, spawned = await _gateway_coordinator(monkeypatch)
+    c._gateway.connected = False
+    c._handle_disconnect()
+    c._handle_disconnect()  # already down: the grace window is not re-opened or duplicated
+    assert len(timers.live) == 1
+    c._gateway.connected = True
+    await c._async_connect_gateway()
+    c._gateway.connected = False
+    c._handle_disconnect()  # a fresh drop after a reconnect starts its own window
+    assert len(timers.live) == 1 and len(timers.pending) == 2
+    assert timers.pending[0]["cancelled"] is True
+    for coro in spawned:
+        coro.close()
+
+
+async def test_shutdown_cancels_grace_timer(monkeypatch):
+    c, timers, notified, spawned = await _gateway_coordinator(monkeypatch)
+    c._gateway.connected = False
+    c._handle_disconnect()
+    spawned[0].close()
+    c._reconnect_task = None  # the stubbed spawn returned a placeholder, not a task
+    await c.async_shutdown()
+    assert timers.live == [] and c._grace_unsub is None
+    c._handle_disconnect()  # a late transport callback during teardown must not arm a new timer
+    assert timers.live == []
+
+
+async def test_command_during_grace_gap_raises(monkeypatch):
+    from homeassistant.exceptions import HomeAssistantError
+
+    c, timers, notified, spawned = await _gateway_coordinator(monkeypatch)
+    c._gateway.connected = False
+    c._handle_disconnect()
+    spawned[0].close()
+    assert c.available is True
+    writes_before = list(c._gateway.writes)
+    with pytest.raises(HomeAssistantError, match="not connected"):
+        await c.async_set_output(11, True, 80)
+    assert c._gateway.writes == writes_before
+
+
 async def test_shutdown_cancels_reconnect_task(monkeypatch):
     client = _FakeClient()
     _patch_connect(monkeypatch, client)
@@ -810,6 +929,7 @@ class _FakeGateway:
         self.fail = False
         self.disconnected = False
         self.on_event = kwargs.get("on_event")
+        self.close_code = 1006
 
     async def connect(self):
         if self.fail:

@@ -100,6 +100,9 @@ _OWN_STATE_ECHO_WINDOW = 3.0
 
 RECONNECT_INITIAL_DELAY = 1.0
 RECONNECT_MAX_DELAY = 60.0
+# Entities stay available this long after a transport drop: flaky internet drops the cloud
+# websocket for ~1-2 s, and flipping every light to unavailable for that triggers automations.
+RECONNECT_GRACE_SECONDS = 30
 NOTIFY_POLL_INTERVAL = timedelta(minutes=10)  # device-health (NotifyEvents) poll cadence
 CLOUD_POLL_INTERVAL = timedelta(hours=24)  # how often to check for site changes (added/renamed devices)
 # Minimum gap between setup-time self-heal attempts (see async_start). Much shorter than
@@ -277,6 +280,7 @@ class PlejdCoordinator:
         self._closed = False
         self._reconnecting = False
         self._reconnect_task: asyncio.Task | None = None
+        self._grace_unsub: Callable[[], None] | None = None
         self._output_settings: dict[int, OutputSettings] = {}
         # Pre-populate from cloud so entities have a value before BLE reads return.
         for _device in self.devices:
@@ -293,15 +297,19 @@ class PlejdCoordinator:
         return None
 
     @property
-    def available(self) -> bool:
-        """Whether the active transport (gateway or BLE) is currently connected."""
+    def _connected(self) -> bool:
         transport = self._active_transport()
         return self._available and transport is not None and transport.connected
 
     @property
+    def available(self) -> bool:
+        """Whether the transport is connected, or dropped less than RECONNECT_GRACE_SECONDS ago."""
+        return self._connected or self._grace_unsub is not None
+
+    @property
     def active_transport(self) -> str | None:
         """The connected transport ('gateway' or 'ble'), or None when not connected."""
-        return self._active if self.available else None
+        return self._active if self._connected else None
 
     @callback
     def _notify_outputs(self) -> None:
@@ -1052,6 +1060,7 @@ class PlejdCoordinator:
             raise ConfigEntryNotReady(f"gateway connect failed: {err}") from err
         self._active = "gateway"
         self._available = True
+        self._cancel_grace()
         self._notify_outputs()
         await self._start_fault_polling()
 
@@ -1071,6 +1080,7 @@ class PlejdCoordinator:
         await self._async_read_all_settings()
         self._active = "ble"
         self._available = True
+        self._cancel_grace()
         self._notify_outputs()
         await self._start_fault_polling()
         try:
@@ -1190,13 +1200,30 @@ class PlejdCoordinator:
 
     @callback
     def _handle_disconnect(self) -> None:
-        # The link dropped: entities go unavailable until a reconnect succeeds.
+        if self._active == "gateway" and self._gateway is not None:
+            _LOGGER.info("Plejd gateway transport dropped (websocket close code %s)", self._gateway.close_code)
+        else:
+            _LOGGER.info("Plejd %s transport dropped", self._active or "unknown")
+        # Entities only go unavailable if no reconnect lands within the grace period; a drop while
+        # already down (a failed reconnect attempt) must not re-open the grace window.
+        if self._available and not self._closed:
+            self._grace_unsub = async_call_later(self.hass, RECONNECT_GRACE_SECONDS, self._handle_grace_expired)
         self._available = False
-        self._notify_outputs()
-        # A running reconnect loop re-checks `available` after its attempt, so it picks this drop up itself;
+        # A running reconnect loop re-checks `_connected` after its attempt, so it picks this drop up itself;
         # replacing it here would leave shutdown cancelling a finished task while that loop kept going.
         if not self._closed and not self._reconnecting:
             self._reconnect_task = self._spawn(self._async_reconnect())
+
+    @callback
+    def _handle_grace_expired(self, _now: object) -> None:
+        self._grace_unsub = None
+        _LOGGER.warning("Plejd unavailable: no transport reconnected within %s s", RECONNECT_GRACE_SECONDS)
+        self._notify_outputs()
+
+    def _cancel_grace(self) -> None:
+        if self._grace_unsub is not None:
+            self._grace_unsub()
+            self._grace_unsub = None
 
     def _spawn(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task:
         # Prefer HA's owned background task; fall back to a bare task outside HA (tests).
@@ -1217,7 +1244,7 @@ class PlejdCoordinator:
         self._reconnecting = True
         delay = RECONNECT_INITIAL_DELAY
         try:
-            while not self._closed and not self.available:
+            while not self._closed and not self._connected:
                 await asyncio.sleep(delay)
                 if self._closed:
                     return
@@ -1225,7 +1252,7 @@ class PlejdCoordinator:
                     await self._async_select_and_connect()
                     # No return: a drop reported while this attempt was connecting (a socket that closed
                     # before its receive loop started) only reaches _handle_disconnect, whose new loop
-                    # bails out on _reconnecting. Re-checking `available` keeps that drop from being lost.
+                    # bails out on _reconnecting. Re-checking `_connected` keeps that drop from being lost.
                     _LOGGER.debug("reconnected to Plejd over %s", self._active)
                 except ConfigEntryAuthFailed:
                     # Retrying with the same rejected credentials can't succeed; prompt
@@ -1467,6 +1494,7 @@ class PlejdCoordinator:
 
     async def async_shutdown(self) -> None:
         self._closed = True
+        self._cancel_grace()
         if self._cloud_poll_unsub is not None:
             self._cloud_poll_unsub()
             self._cloud_poll_unsub = None

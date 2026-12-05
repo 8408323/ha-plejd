@@ -84,6 +84,11 @@ class PlejdGatewayConnection:
         return self._ws is not None and not self._ws.closed
 
     @property
+    def close_code(self) -> int | None:
+        """WebSocket close code of the last socket, None while open or when the link was lost."""
+        return None if self._ws is None else self._ws.close_code
+
+    @property
     def state(self) -> dict[int, OutputState]:
         return dict(self._state)
 
