@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-05
+
 ### Changed
 
 - **Breaking:** thermostat presets use Home Assistant's standard names, so they
