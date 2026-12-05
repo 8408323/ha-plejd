@@ -222,6 +222,9 @@ class PlejdGatewayConnection:
             try:
                 await self._publish_control({"controlType": gateway.CONTROL_TYPE_PING})
                 await asyncio.sleep(GATEWAY_PONG_TIMEOUT)
+            except (aiohttp.ClientError, OSError) as err:
+                # The socket dropped under us - an expected network event, not a bug.
+                _LOGGER.info("Plejd gateway ping failed (%s), reconnecting", err)
             except Exception:  # noqa: BLE001 - a failed ping is a missed pong, not a dead loop
                 _LOGGER.warning("Plejd gateway ping failed, treating as a missed pong", exc_info=True)
             if not self._pong and not self._closing and self._ws is ws and not ws.closed:
