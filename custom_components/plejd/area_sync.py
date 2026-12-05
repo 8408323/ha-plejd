@@ -10,7 +10,7 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
 
-from .const import CONF_DEVICES, CONF_ROOM_NAMES, CONF_ROOMS, DOMAIN, ROOM_DEVICE_ID_PREFIX
+from .const import CONF_DEVICES, CONF_MOTION, CONF_ROOM_NAMES, CONF_ROOMS, DOMAIN, ROOM_DEVICE_ID_PREFIX
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -72,6 +72,10 @@ def get_device_rooms(entry_data: dict[str, Any]) -> dict[str, str]:
         seen.add(device["device_id"])
         if device.get("room_id"):
             rooms[device["device_id"]] = device["room_id"]
+    for sensor in entry_data.get(CONF_MOTION, []):
+        if sensor.get("room_id") and sensor["device_id"] not in seen:
+            seen.add(sensor["device_id"])
+            rooms[sensor["device_id"]] = sensor["room_id"]
     for room in entry_data.get(CONF_ROOMS, []):
         rooms[f"{ROOM_DEVICE_ID_PREFIX}{room['room_id']}"] = room["room_id"]
     return rooms
