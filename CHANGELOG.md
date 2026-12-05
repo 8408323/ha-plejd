@@ -6,6 +6,20 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** thermostat presets use Home Assistant's standard names, so they
+  get translated labels and icons: `none` is now `home`, `vacation` is `away`,
+  `night` is `sleep` and `day` is `eco`. `boost` and `frost` are unchanged.
+  Update automations, scripts and conditions that use the old names (#157, by
+  @audun-v).
+
+### Added
+
+- Thermostats can be turned off. The climate entity has the HVAC mode Off, and
+  `climate.turn_on` and `climate.turn_off` work. Choosing a preset while the
+  thermostat is off turns heating back on (#157, by @audun-v).
+
 ### Fixed
 
 - TRM-01 thermostats now show their real target temperature, room
