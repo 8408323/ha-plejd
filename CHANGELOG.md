@@ -30,6 +30,12 @@ All notable changes to this project are documented here. The format follows
   brightness slider and switch get a row of their own, and lamp names wrap over
   two lines instead of being cut off.
 
+### Fixed
+
+- A gateway socket that drops while the keep-alive ping is sent no longer logs a
+  warning with a full traceback. It is logged as a short info line and the
+  gateway reconnects as before.
+
 ## [0.14.3] - 2026-11-22
 
 ### Fixed

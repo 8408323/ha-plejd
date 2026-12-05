@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 from collections import deque
 
 import aiohttp
@@ -478,6 +479,54 @@ async def test_ping_loop_treats_send_failure_as_missed_pong(monkeypatch):
     # the failed send is caught and treated like a missed pong: close so the owner
     # reconnects, and the loop ends on its own (no second cycle needed).
     assert ws.closed
+
+
+async def test_ping_loop_dropped_socket_logs_without_traceback(monkeypatch, caplog):
+    from plejd import gateway_transport as gt
+
+    ws = _FakeWS()
+    conn = _conn(ws)
+    conn._ws = ws
+
+    async def _fail_send(_s):
+        raise aiohttp.ClientConnectionResetError("Cannot write to closing transport")
+
+    ws.send_str = _fail_send
+
+    async def fake_sleep(_delay):
+        pass
+
+    monkeypatch.setattr(gt.asyncio, "sleep", fake_sleep)
+    with caplog.at_level(logging.INFO, logger=gt.__name__):
+        await conn._ping_loop()
+    assert ws.closed  # still treated as a missed pong so the owner reconnects
+    records = [r for r in caplog.records if "ping failed" in r.getMessage()]
+    assert len(records) == 1
+    assert records[0].levelno == logging.INFO and records[0].exc_info is None
+
+
+async def test_ping_loop_unexpected_error_keeps_warning_with_traceback(monkeypatch, caplog):
+    from plejd import gateway_transport as gt
+
+    ws = _FakeWS()
+    conn = _conn(ws)
+    conn._ws = ws
+
+    async def _fail_send(_s):
+        raise ValueError("bug")
+
+    ws.send_str = _fail_send
+
+    async def fake_sleep(_delay):
+        pass
+
+    monkeypatch.setattr(gt.asyncio, "sleep", fake_sleep)
+    with caplog.at_level(logging.INFO, logger=gt.__name__):
+        await conn._ping_loop()
+    assert ws.closed
+    records = [r for r in caplog.records if "ping failed" in r.getMessage()]
+    assert len(records) == 1
+    assert records[0].levelno == logging.WARNING and records[0].exc_info is not None
 
 
 @pytest.mark.parametrize(
