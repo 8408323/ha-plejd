@@ -8,6 +8,7 @@ as the top-level `plejd` package so tests can `from plejd... import ...`.
 from __future__ import annotations
 
 import enum
+import importlib
 import inspect
 import os
 import sys
@@ -23,9 +24,8 @@ sys.path.insert(0, os.path.abspath(_CC))
 _CONF = {"CONF_EMAIL": "email", "CONF_PASSWORD": "pass" + "word"}
 
 try:
-    import homeassistant.config_entries  # noqa: F401
-    import homeassistant.const  # noqa: F401
-    import homeassistant.core  # noqa: F401
+    for _probe in ("homeassistant.config_entries", "homeassistant.const", "homeassistant.core"):
+        importlib.import_module(_probe)
 except ImportError:
     _ha = types.ModuleType("homeassistant")
     sys.modules.setdefault("homeassistant", _ha)
