@@ -11,6 +11,10 @@ All notable changes to this project are documented here. The format follows
 - Thermostats set their temperature unit the way Home Assistant 2026.11 and
   later expect, so the deprecation warning in the log is gone. The old way
   stops working in Home Assistant 2027.11. Older versions still work.
+- Syncing areas with Plejd rooms now also moves wall switches and remotes that
+  only have buttons, not just lights, relays and motion sensors. Their room is
+  read from the Plejd site, and existing installs pick it up on the first
+  health poll after the update (#141).
 
 ## [0.16.0] - 2026-12-05
 

@@ -155,6 +155,20 @@ async def test_motion_sensor_room_comes_from_its_device_entry_or_its_own_record(
             assert [m.room_id for m in (await async_get_site(s, "tok", "S1")).motion] == ["r9"]
 
 
+def test_input_room_comes_from_its_device_entry_or_its_own_record():
+    import copy
+
+    site_raw = copy.deepcopy(_SITE)
+    assert [(i.device_id, i.room_id) for i in parse_site(site_raw).inputs] == [("d1", "r1"), ("d3", "r2")]
+    # An input-only remote: no devices[] entry, so only its plejdDevices record knows the room.
+    site_raw["inputAddress"]["rem"] = {"0": 40}
+    site_raw["deviceAddress"]["rem"] = 4
+    site_raw["plejdDevices"].append({"deviceId": "rem", "hardwareId": "1", "roomId": "r3"})
+    assert parse_site(site_raw).inputs[-1].room_id == "r3"
+    site_raw["plejdDevices"][-1]["roomId"] = 7  # untrusted: not a room id
+    assert parse_site(site_raw).inputs[-1].room_id is None
+
+
 def test_parse_site_scene_outputs_come_from_scene_steps():
     def outputs(steps):
         return [s.output_addresses for s in parse_site({**_SITE, "sceneSteps": steps}).scenes]
