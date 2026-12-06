@@ -5,10 +5,22 @@ from __future__ import annotations
 import types
 
 from homeassistant.components.climate import ClimateEntityFeature, HVACAction, HVACMode
-from homeassistant.const import ATTR_TEMPERATURE
-from plejd.climate import PlejdClimate, async_setup_entry
+from homeassistant.const import ATTR_TEMPERATURE, UnitOfTemperature
+from plejd.climate import _UNIT_ATTR, PlejdClimate, async_setup_entry
 from plejd.cloud import PlejdCloudDevice
 from plejd.protocol import ThermostatState
+
+
+def test_unit_uses_the_attribute_this_ha_version_knows():
+    from homeassistant.components.climate import ClimateEntity
+
+    expected = (
+        "_attr_native_temperature_unit"
+        if hasattr(ClimateEntity, "native_temperature_unit")
+        else "_attr_temperature_unit"
+    )
+    assert _UNIT_ATTR == expected
+    assert getattr(PlejdClimate, _UNIT_ATTR) == UnitOfTemperature.CELSIUS
 
 
 def _device(category="climate", address=9, output_settings=None):

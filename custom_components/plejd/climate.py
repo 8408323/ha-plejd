@@ -21,6 +21,10 @@ from .const import CATEGORY_CLIMATE, DOMAIN, TRM_MODE_NORMAL, TRM_MODE_SERVICE, 
 from .coordinator import PlejdCoordinator
 
 _PRESET_TO_MODE = {name: mode for mode, name in TRM_PRESETS.items()}
+# NOTE: HA 2026.11 renamed the unit attribute (the old name breaks in 2027.11); older HA only knows the old one.
+_UNIT_ATTR = (
+    "_attr_native_temperature_unit" if hasattr(ClimateEntity, "native_temperature_unit") else "_attr_temperature_unit"
+)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback) -> None:
@@ -38,7 +42,6 @@ class PlejdClimate(ClimateEntity):
 
     _attr_has_entity_name = True
     _attr_name = None
-    _attr_temperature_unit = UnitOfTemperature.CELSIUS
     _attr_hvac_modes = [HVACMode.OFF, HVACMode.HEAT]
     _attr_hvac_mode = HVACMode.HEAT
     _attr_supported_features = (
@@ -141,3 +144,6 @@ class PlejdClimate(ClimateEntity):
     def _clear_off_action(self) -> None:
         if getattr(self, "_attr_hvac_action", None) == HVACAction.OFF:
             self._attr_hvac_action = None
+
+
+setattr(PlejdClimate, _UNIT_ATTR, UnitOfTemperature.CELSIUS)

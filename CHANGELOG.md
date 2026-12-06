@@ -6,6 +6,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Thermostats set their temperature unit the way Home Assistant 2026.11 and
+  later expect, so the deprecation warning in the log is gone. The old way
+  stops working in Home Assistant 2027.11. Older versions still work.
+
 ## [0.16.0] - 2026-12-05
 
 ### Changed
