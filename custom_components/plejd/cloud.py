@@ -102,6 +102,7 @@ class PlejdCloudInput:
     name: str
     address: int
     input_index: int = 0  # which physical input on the device (Ingång 1/2); needed for async_set_input_setting
+    room_id: str | None = None  # kept here: an input-only remote has no output entry to look its room up in
 
 
 @dataclass
@@ -1003,6 +1004,19 @@ def parse_site(site: dict) -> PlejdCloudSite:
     if any(d.address is None or d.device_id not in hardware_by_id for d in devices):
         malformed.add("devices")
     name_by_device = {info.get("deviceId"): info.get("title") for info in raw_devices if isinstance(info, dict)}
+
+    def _room_of(device_id: str) -> str | None:
+        # A device entry's room wins; a device without one (or none at all) falls back to its plejdDevices record.
+        room = next(
+            (
+                r
+                for i in raw_devices
+                if isinstance(i, dict) and i.get("deviceId") == device_id and isinstance(r := i.get("roomId"), str)
+            ),
+            hardware_by_id.get(device_id, {}).get("roomId"),
+        )
+        return room if isinstance(room, str) else None
+
     # Several inputs can share one mesh address (the same physical button reported under more
     # than one index), and only the first is kept. Collect every candidate and order them
     # BEFORE deduplicating, so the winner is the lowest (device_id, input_index) rather than
@@ -1040,6 +1054,7 @@ def parse_site(site: dict) -> PlejdCloudSite:
                 name=name_by_device.get(device_id) or "Button",
                 address=address,
                 input_index=input_index,
+                room_id=_room_of(device_id),
             )
         )
 
@@ -1053,22 +1068,12 @@ def parse_site(site: dict) -> PlejdCloudSite:
                 continue  # untrusted cloud data: a non-string id would also break the sort below
             addr = device_address.get(device_id)
             if addr is not None:
-                room = next(
-                    (
-                        r
-                        for i in raw_devices
-                        if isinstance(i, dict)
-                        and i.get("deviceId") == device_id
-                        and isinstance(r := i.get("roomId"), str)
-                    ),
-                    phys.get("roomId"),
-                )
                 motion.append(
                     PlejdCloudMotion(
                         device_id=device_id,
                         name=name_by_device.get(device_id) or "Motion sensor",
                         address=int(addr),
-                        room_id=room if isinstance(room, str) else None,
+                        room_id=_room_of(device_id),
                     )
                 )
 

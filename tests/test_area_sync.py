@@ -107,6 +107,32 @@ def test_get_device_rooms_includes_motion_sensors_with_a_room():
     assert rooms["TEKNIK"] == "r-garage"  # an output's own room is not overridden
 
 
+def test_get_device_rooms_includes_input_only_remotes_with_a_room():
+    data = {
+        **ENTRY_DATA,
+        "inputs": [
+            {"device_id": "REMOTE", "name": "Hall switch", "address": 60, "input_index": 0, "room_id": "r-vardag"},
+            {"device_id": "REMOTE", "name": "Hall switch", "address": 61, "input_index": 1, "room_id": "r-garage"},
+            {"device_id": "OLD", "name": "Old cache", "address": 62, "input_index": 0},
+            {"device_id": "TEKNIK", "name": "Built-in button", "address": 63, "input_index": 0, "room_id": "r-vardag"},
+        ],
+    }
+    rooms = get_device_rooms(data)
+    assert rooms["REMOTE"] == "r-vardag"  # a two-button remote follows its first input
+    assert "OLD" not in rooms
+    assert rooms["TEKNIK"] == "r-garage"  # a button on an output device doesn't override the output's room
+
+
+async def test_sync_moves_a_remote_to_its_plejd_room_area():
+    hass = _hass([_device("d1", "REMOTE", "kok")])
+    data = {
+        **ENTRY_DATA,
+        "inputs": [{"device_id": "REMOTE", "name": "Hall", "address": 60, "input_index": 0, "room_id": "r-garage"}],
+    }
+    await async_sync_areas(hass, _entry(data))
+    assert hass.device_registry.devices["d1"].area_id == "garage"
+
+
 async def test_sync_moves_a_motion_sensor_to_its_plejd_room_area():
     hass = _hass([_device("d1", "WMS", "vardagsrum")])
     data = {**ENTRY_DATA, "motion": [{"device_id": "WMS", "name": "Hall", "address": 40, "room_id": "r-garage"}]}

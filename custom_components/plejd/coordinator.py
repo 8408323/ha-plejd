@@ -1138,7 +1138,9 @@ class PlejdCoordinator:
         # Entries from before CONF_ROOM_NAMES: fill it in now rather than wait for the daily sync,
         # or lights in rooms without a group light sit under "Other lights" until then.
         need_room_names = CONF_ROOM_NAMES not in self._entry.data
-        needs_cloud = need_device_addresses or need_rooms or need_room_names
+        # Inputs cached before they carried a room: fill them in now so area sync can place remotes.
+        need_input_rooms = any("room_id" not in i for i in self._entry.data.get(CONF_INPUTS, []))
+        needs_cloud = need_device_addresses or need_rooms or need_room_names or need_input_rooms
         if needs_cloud and self._email and self._password and not self._backfill_auth_failed:
             try:
                 session = async_get_clientsession(self.hass)
@@ -1153,7 +1155,7 @@ class PlejdCoordinator:
                     _LOGGER.debug(
                         "Plejd fault poll: malformed site (%s), not backfilling rooms", sorted(site.malformed)
                     )
-                    need_rooms = need_room_names = False
+                    need_rooms = need_room_names = need_input_rooms = False
                 if need_rooms:
                     self.rooms = site.rooms
                     self._rooms_from_legacy_entry = False
@@ -1164,6 +1166,9 @@ class PlejdCoordinator:
                     data_updates[CONF_ROOMS] = [asdict(r) for r in site.rooms]
                 if need_room_names:
                     data_updates[CONF_ROOM_NAMES] = {r.room_id: r.name for r in site.all_rooms}
+                if need_input_rooms:
+                    self.inputs = list(site.inputs)
+                    data_updates[CONF_INPUTS] = [asdict(i) for i in site.inputs]
                 if data_updates:
                     self.hass.config_entries.async_update_entry(self._entry, data={**self._entry.data, **data_updates})
             except PlejdAuthError:

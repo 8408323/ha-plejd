@@ -3645,6 +3645,42 @@ async def test_poll_faults_backfills_room_names_for_an_entry_that_predates_them(
     assert entry.data[CONF_ROOMS] == []  # untouched: only the missing key is filled in
 
 
+async def test_poll_faults_backfills_input_rooms_for_an_entry_that_predates_them(monkeypatch):
+    # A remote has no output entry, so area sync can only place it once its cached input carries a room.
+    from dataclasses import asdict
+
+    from plejd.cloud import PlejdCloudInput
+
+    entry = _cloud_entry()
+    entry.data[CONF_ROOMS] = []
+    entry.data[CONF_ROOM_NAMES] = {"r9": "Hall"}
+    entry.data[CONF_INPUTS] = [{"device_id": "remote", "name": "Hall switch", "address": 60, "input_index": 0}]
+    c = PlejdCoordinator(_hass(), entry)
+    c._device_addresses = {"d1": 1}
+    fresh = PlejdCloudInput("remote", "Hall switch", 60, room_id="r9")
+    site = types.SimpleNamespace(
+        device_addresses={"d1": 1}, rooms=[], all_rooms=[], inputs=[fresh], malformed=frozenset()
+    )
+    fetches = []
+
+    async def _login(*a):
+        return "tok"
+
+    async def _get_site(*a):
+        fetches.append(1)
+        return site
+
+    monkeypatch.setattr(coordinator_mod, "async_login", _login)
+    monkeypatch.setattr(coordinator_mod, "async_get_site", _get_site)
+    monkeypatch.setattr(c, "_write_vector", lambda vector: asyncio.sleep(0))
+    await c._async_poll_faults(None)
+    assert entry.data[CONF_INPUTS] == [asdict(fresh)]
+    assert c.inputs == [fresh]
+    assert entry.data[CONF_ROOM_NAMES] == {"r9": "Hall"}  # untouched: only the inputs are filled in
+    await c._async_poll_faults(None)
+    assert fetches == [1]  # every input now carries room_id (even None), so no repeat fetch
+
+
 async def test_poll_faults_does_not_backfill_rooms_from_a_malformed_site(monkeypatch):
     entry = _cloud_entry()
     entry.data[CONF_ROOMS] = []
