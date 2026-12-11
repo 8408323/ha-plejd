@@ -654,3 +654,42 @@ def test_decode_thermostat_state_hides_the_mode_on_error():
     # word 0x1E821 = 0x1C821 with the error bit (0x2000) set
     state = decode_thermostat_state(True, 0x21E8)
     assert state.mode is None and state.target == 22 and state.current == 23
+
+
+def test_request_climate_temperature_reads_one_sensor():
+    from plejd.const import CMD_TRM_TEMP_READING
+    from plejd.protocol import request_climate_temperature
+
+    cmd = decode_command(request_climate_temperature(9, 0))
+    assert (cmd.address, cmd.command_type, cmd.command, cmd.data) == (9, TYPE_READ, CMD_TRM_TEMP_READING, b"\x00")
+
+
+def test_decode_climate_temperature_reply():
+    from plejd.const import CMD_TRM_TEMP_READING
+    from plejd.protocol import decode_climate_temperature
+
+    # 0x00E1 = 225 -> 22.5 °C
+    cmd = Command(address=9, command_type=0x03, command=CMD_TRM_TEMP_READING, data=bytes([0, 0xE1, 0x00]))
+    assert decode_climate_temperature(cmd) == (0, 22.5)
+
+
+def test_decode_climate_temperature_refused_or_invalid_has_no_value():
+    from plejd.const import CMD_TRM_TEMP_READING
+    from plejd.protocol import decode_climate_temperature
+
+    refused = Command(address=9, command_type=0x07, command=CMD_TRM_TEMP_READING, data=bytes([0]))
+    invalid = Command(address=9, command_type=0x03, command=CMD_TRM_TEMP_READING, data=bytes([0, 0x00, 0x80]))
+    assert decode_climate_temperature(refused) == (0, None)
+    assert decode_climate_temperature(invalid) == (0, None)
+
+
+def test_decode_climate_temperature_ignores_echoes_and_other_commands():
+    from plejd.const import CMD_TRM_TEMP_READING
+    from plejd.protocol import decode_climate_temperature
+
+    echo = Command(address=9, command_type=TYPE_READ, command=CMD_TRM_TEMP_READING, data=bytes([0]))
+    empty = Command(address=9, command_type=0x03, command=CMD_TRM_TEMP_READING, data=b"")
+    other = Command(address=9, command_type=0x03, command=CMD_SCENE, data=bytes([0, 0xE1, 0x00]))
+    assert decode_climate_temperature(echo) is None
+    assert decode_climate_temperature(empty) is None
+    assert decode_climate_temperature(other) is None
