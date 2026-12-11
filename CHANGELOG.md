@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The services that change the Plejd site (`add_device`, `remove_device`,
+  `move_device_to_room`, `update_room`, `remove_room`, the scene services and
+  the schedule services) can only be called by Home Assistant administrators,
+  like the dashboard and its websocket commands. `all_off` and
+  `scan_new_devices` stay open to every user.
+
 ## [0.17.0] - 2026-12-06
 
 ### Fixed
