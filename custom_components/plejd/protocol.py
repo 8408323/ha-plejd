@@ -40,6 +40,7 @@ from .const import (
     CMD_TIME_EVENT_TYPE,
     CMD_TRM_MODE,
     CMD_TRM_SETPOINT,
+    CMD_TRM_TEMP_READING,
     NOTIFY_EVENT_FLAGS,
     SOURCE_APP,
     SOURCE_MOTION,
@@ -319,6 +320,25 @@ def set_climate_setpoint(address: int, celsius: float) -> bytes:
 def set_climate_mode(address: int, mode: int) -> bytes:
     """Set a thermostat operating mode (0x045F, OperatingMode enum)."""
     return encode_command(address, CMD_TRM_MODE, bytes([mode & 0xFF]), command_type=TYPE_DONT_RESPOND)
+
+
+def request_climate_temperature(address: int, sensor: int) -> bytes:
+    """Read one thermostat temperature sensor (0x045B, Read, data=[sensor])."""
+    return encode_command(address, CMD_TRM_TEMP_READING, bytes([sensor & 0xFF]), command_type=TYPE_READ)
+
+
+def decode_climate_temperature(cmd: Command) -> tuple[int, float | None] | None:
+    """Decode a 0x045B reply into (sensor, °C); °C is None when the read was refused.
+
+    Only replies (Ack bit set) count: our own read echoes back as [sensor] without it. A
+    refused read (no such sensor) is [sensor] alone, and a top-bit value means no reading.
+    """
+    if cmd.command != CMD_TRM_TEMP_READING or not cmd.command_type & TYPE_ACK or not cmd.data:
+        return None
+    if len(cmd.data) < 3:
+        return cmd.data[0], None
+    raw = cmd.data[1] | (cmd.data[2] << 8)
+    return cmd.data[0], None if raw & 0x8000 else raw / 10
 
 
 def decode_temperature(data: bytes) -> float | None:

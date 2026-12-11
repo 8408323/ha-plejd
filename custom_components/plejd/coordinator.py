@@ -64,6 +64,7 @@ from .const import (
     CMD_OUTPUT_SPEED,
     CMD_OUTPUT_STATE_AND_LEVEL,
     CMD_SCENE,
+    CMD_TRM_TEMP_READING,
     CONF_CRYPTO_KEY,
     CONF_DEVICE_ADDRESSES,
     CONF_DEVICES,
@@ -89,6 +90,8 @@ from .const import (
     TRANSPORT_AUTO,
     TRANSPORT_BLE,
     TRANSPORT_GATEWAY,
+    TRM_SENSOR_FLOOR,
+    TRM_SENSOR_ROOM,
 )
 from .dim_ramp import PlejdDimRamp
 from .gateway_transport import PlejdGatewayConnection
@@ -98,6 +101,7 @@ from .protocol import (
     OutputSettings,
     OutputState,
     ThermostatState,
+    decode_climate_temperature,
     decode_motion,
     decode_notify_events,
     decode_thermostat_state,
@@ -114,6 +118,19 @@ RECONNECT_MAX_DELAY = 60.0
 # websocket for ~1-2 s, and flipping every light to unavailable for that triggers automations.
 RECONNECT_GRACE_SECONDS = 30
 NOTIFY_POLL_INTERVAL = timedelta(minutes=10)  # device-health (NotifyEvents) poll cadence
+# TRM floor and room temperatures (0x045B) are only sent when read, so they are polled in a background task.
+# The state report's current temperature is the regulating sensor in whole °C (the floor one in floor regulation).
+CLIMATE_SENSORS = (TRM_SENSOR_FLOOR, TRM_SENSOR_ROOM)
+CLIMATE_POLL_INTERVAL = timedelta(minutes=5).total_seconds()
+# Lets the connect-time state/fault reads go out first; thermostats miss reads sent alongside them.
+CLIMATE_POLL_START_DELAY = 5.0
+# Reads sent back-to-back to thermostats lose answers (seen through a gateway); a second apart they all come back.
+CLIMATE_READ_GAP = 1.0
+CLIMATE_REPLY_WAIT = 5.0  # how long to wait for answers before re-reading the thermostats that missed them
+CLIMATE_READ_ATTEMPTS = 3
+# Older readings are dropped, so a thermostat that stops answering shows unavailable instead of a stale value.
+CLIMATE_READING_MAX_AGE = 3 * CLIMATE_POLL_INTERVAL
+CLIMATE_MISSED_POLLS_WARNING = 3
 CLOUD_POLL_INTERVAL = timedelta(hours=24)  # how often to check for site changes (added/renamed devices)
 # Minimum gap between setup-time self-heal attempts (see async_start). Much shorter than
 # CLOUD_POLL_INTERVAL because a real repair should take effect on the next setup retry rather
@@ -281,6 +298,11 @@ class PlejdCoordinator:
         self._fault_listeners: list[Callable[[int, frozenset[str]], None]] = []
         self._faults: dict[int, frozenset[str]] = {}
         self._climate_heating: dict[int, bool] = {}
+        # (address, sensor) -> (°C, monotonic time) of the last 0x045B reading, and of the last answer of any kind.
+        self._climate_temperatures: dict[tuple[int, int], tuple[float, float]] = {}
+        self._climate_answered: dict[tuple[int, int], float] = {}
+        self._climate_missed_polls: dict[tuple[int, int], int] = {}
+        self._climate_poll_task: asyncio.Task | None = None
         self.firmware: dict[str, PlejdFirmwareStatus] = {}  # device_id -> firmware status
         self._clock_unsub: Callable[[], None] | None = None
         self._faults_unsub: Callable[[], None] | None = None
@@ -500,12 +522,28 @@ class PlejdCoordinator:
             # and echo back on the same feed with a different payload shape ([output,
             # value...] vs. the reply's value-only bytes) — only a genuine reply is cacheable.
             self._update_output_settings(command)
+        elif command.command == CMD_TRM_TEMP_READING and command.address in self._climate_addresses:
+            self._handle_temperature_reply(command)
         elif command.command == CMD_NOTIFY_EVENTS:
             faults = decode_notify_events(command)
             if faults is not None:
                 self._faults[command.address] = faults
                 for fault_cb in list(self._fault_listeners):
                     fault_cb(command.address, faults)
+
+    def _handle_temperature_reply(self, command: Command) -> None:
+        reply = decode_climate_temperature(command)
+        if reply is None or reply[0] not in CLIMATE_SENSORS:
+            return
+        key = (command.address, reply[0])
+        now = time.monotonic()
+        self._climate_answered[key] = now
+        celsius = reply[1]
+        if celsius is not None:
+            self._climate_temperatures[key] = (celsius, now)
+        elif self._climate_temperatures.pop(key, None) is None:
+            return
+        self._notify_outputs()
 
     def _update_output_settings(self, command: Command) -> None:
         """Store a settings read-reply and notify listeners."""
@@ -587,6 +625,13 @@ class PlejdCoordinator:
         if heating is None:
             return decoded
         return ThermostatState(mode=decoded.mode, target=decoded.target, current=decoded.current, heating=heating)
+
+    def climate_temperature(self, address: int, sensor: int) -> float | None:
+        """A thermostat's last reading of one sensor (TRM_SENSOR_*) in °C, or None if it has none or it is too old."""
+        reading = self._climate_temperatures.get((address, sensor))
+        if reading is None or time.monotonic() - reading[1] > CLIMATE_READING_MAX_AGE:
+            return None
+        return reading[0]
 
     def state_for(self, address: int) -> OutputState | None:
         """Last-known output state for a mesh address, if seen."""
@@ -1088,6 +1133,7 @@ class PlejdCoordinator:
         self._cancel_grace()
         self._notify_outputs()
         await self._start_fault_polling()
+        self._start_climate_polling()
 
     async def _async_connect_ble(self) -> None:
         info = self._pick_device()
@@ -1108,6 +1154,7 @@ class PlejdCoordinator:
         self._cancel_grace()
         self._notify_outputs()
         await self._start_fault_polling()
+        self._start_climate_polling()
         try:
             await self.async_sync_clock()
         except Exception:  # noqa: BLE001 - clock sync is auxiliary, never fail setup over it
@@ -1129,6 +1176,68 @@ class PlejdCoordinator:
             self._faults_unsub()
         self._faults_unsub = async_track_time_interval(self.hass, self._async_poll_faults, NOTIFY_POLL_INTERVAL)
         await self._async_poll_faults(None)
+
+    def _start_climate_polling(self) -> None:
+        """(Re)start the thermostat temperature poll as a background task, so connect never waits on it."""
+        self._stop_climate_polling()
+        if any(address is not None for address in self._climate_addresses):
+            self._climate_poll_task = self._spawn(self._async_poll_climate(), name="plejd-thermostat-poll")
+
+    def _stop_climate_polling(self) -> None:
+        if self._climate_poll_task is not None:
+            self._climate_poll_task.cancel()
+            self._climate_poll_task = None
+
+    async def _async_poll_climate(self) -> None:
+        await asyncio.sleep(CLIMATE_POLL_START_DELAY)
+        while True:
+            try:
+                await self._async_read_climate_temperatures()
+            except Exception:  # noqa: BLE001 - a bug in one round must not end the poll for good
+                _LOGGER.warning("Plejd thermostat poll failed, retrying next interval", exc_info=True)
+            await asyncio.sleep(CLIMATE_POLL_INTERVAL)
+
+    async def _async_read_climate_temperatures(self) -> None:
+        """Read every thermostat's floor and room sensor, a second apart, re-reading the ones that don't answer."""
+        started = time.monotonic()
+        addresses = sorted(address for address in self._climate_addresses if address is not None)
+        pending = [(address, sensor) for address in addresses for sensor in CLIMATE_SENSORS]
+        for _attempt in range(CLIMATE_READ_ATTEMPTS):
+            for address, sensor in pending:
+                try:
+                    await self._write_vector(protocol.request_climate_temperature(address, sensor))
+                except Exception:  # noqa: BLE001 - best-effort per read; one failure shouldn't skip the rest
+                    _LOGGER.debug("Plejd temperature read (sensor %s) failed for %s", sensor, address, exc_info=True)
+                await asyncio.sleep(CLIMATE_READ_GAP)
+            await asyncio.sleep(CLIMATE_REPLY_WAIT)
+            pending = [key for key in pending if self._climate_answered.get(key, -1.0) < started]
+            if not pending:
+                break
+        self._track_missed_climate_polls(pending)
+        self._expire_climate_temperatures()
+
+    def _track_missed_climate_polls(self, unanswered: list[tuple[int, int]]) -> None:
+        for key in self._climate_temperatures.keys() | self._climate_missed_polls.keys():
+            if key not in unanswered:
+                self._climate_missed_polls.pop(key, None)
+                continue
+            missed = self._climate_missed_polls.get(key, 0) + 1
+            self._climate_missed_polls[key] = missed
+            if missed == CLIMATE_MISSED_POLLS_WARNING:
+                _LOGGER.warning(
+                    "Plejd thermostat %s has not answered %d temperature polls in a row (sensor %s)",
+                    key[0],
+                    missed,
+                    key[1],
+                )
+
+    def _expire_climate_temperatures(self) -> None:
+        now = time.monotonic()
+        expired = [k for k, (_c, at) in self._climate_temperatures.items() if now - at > CLIMATE_READING_MAX_AGE]
+        for key in expired:
+            del self._climate_temperatures[key]
+        if expired:
+            self._notify_outputs()
 
     async def _async_poll_faults(self, _now: object) -> None:
         # NotifyEvents belongs to the physical device, not any one output — poll the
@@ -1239,6 +1348,7 @@ class PlejdCoordinator:
         if self._available and not self._closed:
             self._grace_unsub = async_call_later(self.hass, RECONNECT_GRACE_SECONDS, self._handle_grace_expired)
         self._available = False
+        self._stop_climate_polling()
         # A running reconnect loop re-checks `_connected` after its attempt, so it picks this drop up itself;
         # replacing it here would leave shutdown cancelling a finished task while that loop kept going.
         if not self._closed and not self._reconnecting:
@@ -1255,11 +1365,11 @@ class PlejdCoordinator:
             self._grace_unsub()
             self._grace_unsub = None
 
-    def _spawn(self, coro: Coroutine[Any, Any, None]) -> asyncio.Task:
+    def _spawn(self, coro: Coroutine[Any, Any, None], name: str = "plejd-reconnect") -> asyncio.Task:
         # Prefer HA's owned background task; fall back to a bare task outside HA (tests).
         create = getattr(self.hass, "async_create_background_task", None)
         if create is not None:
-            return create(coro, name="plejd-reconnect")
+            return create(coro, name=name)
         return asyncio.ensure_future(coro)
 
     async def _async_reconnect(self) -> None:
@@ -1535,6 +1645,7 @@ class PlejdCoordinator:
         if self._faults_unsub is not None:
             self._faults_unsub()
             self._faults_unsub = None
+        self._stop_climate_polling()
         if self._firmware_unsub is not None:
             self._firmware_unsub()
             self._firmware_unsub = None

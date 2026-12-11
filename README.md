@@ -119,6 +119,7 @@ Entities are created automatically from your site:
 - **Motion & illuminance** ✅ — WMS-01 reports occupancy (`binary_sensor`) and ambient light (`sensor`)
 - **Covers** — JAL-01 / MTR-01 blinds and shades *(decoded; not hardware-validated)*
 - **Climate** — TRM-01 thermostats: Off/Heat, target and room temperature, presets and heating state, read back from the thermostat
+- **Thermostat temperatures** — TRM-01 room and floor temperature (`sensor`, 0.1 °C, read every 5 minutes); the floor sensor only on thermostats that have one
 
 Per-output **device settings** (config entities):
 

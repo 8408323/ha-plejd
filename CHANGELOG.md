@@ -6,6 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- TRM-01 thermostats get a **Floor temperature** and a **Room temperature**
+  sensor (0.1 °C). The thermostat only sends these when asked, so both are
+  read every 5 minutes in the background (0x045B, sensor 0 = floor, 1 =
+  room), a second apart, and read again if a thermostat doesn't answer. Each
+  sensor appears after its first reading, so a thermostat without a floor
+  sensor doesn't get one stuck at unknown. A reading older than 15 minutes
+  shows as unavailable instead of an old value, and a thermostat that misses
+  three polls in a row is logged as a warning (#169).
+
 ## [0.17.0] - 2026-12-06
 
 ### Fixed

@@ -4224,3 +4224,194 @@ def test_thermostat_report_records_heating_only_for_thermostats(monkeypatch):
     assert c._climate_heating == {9: True}
     monkeypatch.setattr(c, "state_for", lambda a: OutputState(output=a, on=True, level=0x21, raw_level=0x21C8))
     assert c.climate_state_for(9).heating is True
+
+
+def _temp_reply(address, celsius=None, sensor=0):
+    from plejd.const import CMD_TRM_TEMP_READING
+    from plejd.protocol import Command
+
+    data = bytes([sensor]) if celsius is None else bytes([sensor]) + round(celsius * 10).to_bytes(2, "little")
+    return Command(address=address, command_type=0x03, command=CMD_TRM_TEMP_READING, data=data)
+
+
+def _fast_climate_poll(monkeypatch):
+    for name in ("CLIMATE_POLL_START_DELAY", "CLIMATE_READ_GAP", "CLIMATE_REPLY_WAIT", "CLIMATE_POLL_INTERVAL"):
+        monkeypatch.setattr(coordinator_mod, name, 0)
+
+
+def test_temperature_replies_are_stored_per_sensor_and_notify():
+    c = _climate_coordinator()
+    updates = []
+    c.async_add_listener(lambda: updates.append(1))
+    c._on_event(_temp_reply(9, 17.4, sensor=0))
+    c._on_event(_temp_reply(9, 20.2, sensor=1))
+    assert (c.climate_temperature(9, 0), c.climate_temperature(9, 1)) == (17.4, 20.2) and updates == [1, 1]
+
+
+def test_temperature_reply_ignores_unknown_sensors_and_non_thermostats():
+    c = _climate_coordinator()
+    c._on_event(_temp_reply(9, 21.0, sensor=2))
+    c._on_event(_temp_reply(5, 21.0))
+    assert c.climate_temperature(9, 2) is None and c.climate_temperature(5, 0) is None
+    assert c._climate_answered == {}
+
+
+def test_refused_read_clears_a_previous_reading():
+    c = _climate_coordinator()
+    updates = []
+    c.async_add_listener(lambda: updates.append(1))
+    c._on_event(_temp_reply(9))
+    assert updates == [] and (9, 0) in c._climate_answered
+    c._on_event(_temp_reply(9, 22.5))
+    c._on_event(_temp_reply(9))
+    assert c.climate_temperature(9, 0) is None and updates == [1, 1]
+
+
+def test_reading_older_than_the_max_age_is_not_reported(monkeypatch):
+    c = _climate_coordinator()
+    c._on_event(_temp_reply(9, 22.5))
+    monkeypatch.setattr(coordinator_mod, "CLIMATE_READING_MAX_AGE", -1)
+    assert c.climate_temperature(9, 0) is None
+
+
+async def test_read_round_reads_floor_and_room_and_rereads_the_unanswered(monkeypatch):
+    from plejd.protocol import decode_command
+
+    _fast_climate_poll(monkeypatch)
+    c = _climate_coordinator()
+    c._climate_addresses = {9, 10, None}
+    reads = []
+
+    async def _write(vector):
+        cmd = decode_command(vector)
+        key = (cmd.address, cmd.data[0])
+        reads.append(key)
+        if key != (10, 1) or reads.count(key) == 2:  # 10's room read misses its first answer
+            c._on_event(_temp_reply(cmd.address, 21.0, sensor=cmd.data[0]))
+
+    monkeypatch.setattr(c, "_write_vector", _write)
+    await c._async_read_climate_temperatures()
+    assert reads == [(9, 0), (9, 1), (10, 0), (10, 1), (10, 1)]
+    assert c.climate_temperature(10, 1) == 21.0
+
+
+async def test_read_round_survives_a_failed_write(monkeypatch):
+    from plejd.protocol import decode_command
+
+    _fast_climate_poll(monkeypatch)
+    c = _climate_coordinator()
+    c._climate_addresses = {9, 10}
+
+    async def _write(vector):
+        cmd = decode_command(vector)
+        if cmd.address == 9:
+            raise OSError("gone")
+        c._on_event(_temp_reply(cmd.address, 20.0, sensor=cmd.data[0]))
+
+    monkeypatch.setattr(c, "_write_vector", _write)
+    await c._async_read_climate_temperatures()
+    assert c.climate_temperature(10, 0) == 20.0 and c.climate_temperature(9, 0) is None
+
+
+async def test_thermostat_missing_polls_warns_once_and_resets(monkeypatch, caplog):
+    from plejd.protocol import decode_command
+
+    _fast_climate_poll(monkeypatch)
+    monkeypatch.setattr(coordinator_mod, "CLIMATE_READ_ATTEMPTS", 1)
+    c = _climate_coordinator()
+    c._on_event(_temp_reply(9, 22.0))
+    answer = False
+
+    async def _write(vector):
+        if answer:
+            cmd = decode_command(vector)
+            c._on_event(_temp_reply(9, 22.0, sensor=cmd.data[0]))
+
+    monkeypatch.setattr(c, "_write_vector", _write)
+    for _ in range(4):
+        await c._async_read_climate_temperatures()
+    assert caplog.text.count("has not answered 3 temperature polls in a row (sensor 0)") == 1
+    answer = True
+    await c._async_read_climate_temperatures()
+    assert c._climate_missed_polls == {}
+
+
+async def test_expired_reading_is_dropped_and_notified(monkeypatch):
+    _fast_climate_poll(monkeypatch)
+    monkeypatch.setattr(coordinator_mod, "CLIMATE_READ_ATTEMPTS", 1)
+    c = _climate_coordinator()
+    c._on_event(_temp_reply(9, 22.0))
+    updates = []
+    c.async_add_listener(lambda: updates.append(1))
+    monkeypatch.setattr(c, "_write_vector", AsyncMock())
+    await c._async_read_climate_temperatures()
+    assert updates == [] and (9, 0) in c._climate_temperatures
+    monkeypatch.setattr(coordinator_mod, "CLIMATE_READING_MAX_AGE", -1)
+    await c._async_read_climate_temperatures()
+    assert updates == [1] and c._climate_temperatures == {}
+
+
+async def test_climate_poll_keeps_going_after_a_failed_round(monkeypatch):
+    _fast_climate_poll(monkeypatch)
+    c = _climate_coordinator()
+    rounds = []
+    done = asyncio.Event()
+
+    async def _round():
+        rounds.append(1)
+        if len(rounds) == 1:
+            raise RuntimeError("bug")
+        done.set()
+
+    monkeypatch.setattr(c, "_async_read_climate_temperatures", _round)
+    task = asyncio.ensure_future(c._async_poll_climate())
+    await asyncio.wait_for(done.wait(), 1)
+    task.cancel()
+    assert len(rounds) >= 2
+
+
+async def test_gateway_connect_starts_the_thermostat_poll_in_the_background(monkeypatch):
+    monkeypatch.setattr(coordinator_mod, "PlejdGatewayConnection", _FakeGateway)
+    hass = _hass()
+    hass.session = object()
+    spawned = {}
+    hass.async_create_background_task = lambda coro, name: (
+        spawned.update({name: coro}) or types.SimpleNamespace(cancel=coro.close)
+    )
+    entry = _gateway_entry()
+    trm = {**_DEV, "device_id": "t1", "address": 9, "outputs": [9], "hardware_id": 100}
+    entry.data[CONF_DEVICES] = [_DEV, {**trm, "model": "TRM-01", "category": "climate", "traits": 0x20}]
+    c = PlejdCoordinator(hass, entry)
+    await c.async_start()
+    assert "plejd-thermostat-poll" in spawned
+    assert all(v[3:5] != b"\x04\x5b" for v in c._gateway.writes)  # no temperature read awaited inline
+    await c.async_shutdown()
+    assert c._climate_poll_task is None
+
+
+async def test_ble_connect_starts_the_thermostat_poll_and_a_drop_stops_it(monkeypatch):
+    client = _FakeClient()
+    _patch_connect(monkeypatch, client)
+    ble = types.SimpleNamespace(address="01:02:03:04:05:a0")
+    hass = _hass([_info("01:02:03:04:05:a0")], {"01:02:03:04:05:a0": ble})
+    entry = _entry(discovered=None)
+    trm = {**_DEV, "device_id": "t1", "address": 9, "outputs": [9], "hardware_id": 100}
+    entry.data[CONF_DEVICES] = [_DEV, {**trm, "model": "TRM-01", "category": "climate", "traits": 0x20}]
+    c = PlejdCoordinator(hass, entry)
+    await c.async_start()
+    task = c._climate_poll_task
+    assert task is not None and not task.done()
+    c._closed = True  # no reconnect loop for this test
+    c._handle_disconnect()
+    await asyncio.sleep(0)
+    assert c._climate_poll_task is None and task.cancelled()
+
+
+async def test_no_thermostat_poll_without_thermostats(monkeypatch):
+    client = _FakeClient()
+    _patch_connect(monkeypatch, client)
+    ble = types.SimpleNamespace(address="01:02:03:04:05:a0")
+    hass = _hass([_info("01:02:03:04:05:a0")], {"01:02:03:04:05:a0": ble})
+    c = PlejdCoordinator(hass, _entry(discovered=None))
+    await c.async_start()
+    assert c._climate_poll_task is None
