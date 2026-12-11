@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import plejd
 import pytest
+from homeassistant.exceptions import Unauthorized
 from plejd import (
     PLATFORMS,
     SERVICE_ADD_DEVICE,
@@ -724,6 +725,74 @@ async def test_all_off_service_uses_the_current_coordinator_after_a_retry(monkey
     assert entry.runtime_data is _FakeCoordinator.instances[-1]
     assert entry.runtime_data.all_off_calls == 1
     assert _FakeCoordinator.instances[0].all_off_calls == 0
+
+
+# ── Admin-only services ───────────────────────────────────────────────────────
+
+_ADMIN_SERVICES = [
+    SERVICE_ADD_DEVICE,
+    SERVICE_REMOVE_DEVICE,
+    SERVICE_MOVE_DEVICE_TO_ROOM,
+    SERVICE_UPDATE_ROOM,
+    SERVICE_REMOVE_ROOM,
+    SERVICE_CREATE_SCENE,
+    SERVICE_UPDATE_SCENE,
+    SERVICE_REMOVE_SCENE,
+    SERVICE_CREATE_SCHEDULE,
+    SERVICE_UPDATE_SCHEDULE,
+    SERVICE_REMOVE_SCHEDULE,
+]
+
+
+def _user_call(user_id, data=None):
+    return types.SimpleNamespace(data=data or {}, context=types.SimpleNamespace(user_id=user_id))
+
+
+async def _hass_with_users(monkeypatch):
+    monkeypatch.setattr(plejd, "PlejdCoordinator", _FakeCoordinator)
+    _FakeCoordinator.instances.clear()
+    hass, entry = _hass(), _entry()
+    users = {
+        "admin": types.SimpleNamespace(is_admin=True),
+        "member": types.SimpleNamespace(is_admin=False),
+    }
+
+    async def _get_user(user_id):
+        return users.get(user_id)
+
+    hass.auth = types.SimpleNamespace(async_get_user=_get_user)
+    await async_setup_entry(hass, entry)
+    return hass, entry
+
+
+@pytest.mark.parametrize("service", _ADMIN_SERVICES)
+async def test_admin_service_refuses_non_admin_user(monkeypatch, service):
+    hass, _ = await _hass_with_users(monkeypatch)
+    with pytest.raises(Unauthorized):
+        await hass.services._handlers[f"plejd.{service}"](_user_call("member"))
+
+
+async def test_admin_service_refused_call_changes_nothing(monkeypatch):
+    remove_scene = AsyncMock()
+    monkeypatch.setattr(plejd, "async_remove_scene", remove_scene)
+    hass, _ = await _hass_with_users(monkeypatch)
+    with pytest.raises(Unauthorized):
+        await hass.services._handlers[f"plejd.{SERVICE_REMOVE_SCENE}"](_user_call("member", {"scene_id": "s1"}))
+    remove_scene.assert_not_awaited()
+
+
+async def test_admin_service_runs_for_admin_user(monkeypatch):
+    remove_scene = AsyncMock()
+    monkeypatch.setattr(plejd, "async_remove_scene", remove_scene)
+    hass, entry = await _hass_with_users(monkeypatch)
+    await hass.services._handlers[f"plejd.{SERVICE_REMOVE_SCENE}"](_user_call("admin", {"scene_id": "s1"}))
+    remove_scene.assert_awaited_once_with(hass, entry, scene_id="s1")
+
+
+async def test_all_off_service_runs_for_non_admin_user(monkeypatch):
+    hass, entry = await _hass_with_users(monkeypatch)
+    await hass.services._handlers[f"plejd.{SERVICE_ALL_OFF}"](_user_call("member"))
+    assert entry.runtime_data.all_off_calls == 1
 
 
 # ── Services: update_room / remove_room ───────────────────────────────────────
