@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.18.0] - 2026-12-14
+
 ### Added
 
 - TRM-01 thermostats get a **Floor temperature** and a **Room temperature**
@@ -15,7 +17,7 @@ All notable changes to this project are documented here. The format follows
   sensor appears after its first reading, so a thermostat without a floor
   sensor doesn't get one stuck at unknown. A reading older than 15 minutes
   shows as unavailable instead of an old value, and a thermostat that misses
-  three polls in a row is logged as a warning (#169).
+  three polls in a row is logged as a warning (#184, by @joshuashire).
 
 ### Changed
 
@@ -23,7 +25,7 @@ All notable changes to this project are documented here. The format follows
   `move_device_to_room`, `update_room`, `remove_room`, the scene services and
   the schedule services) can only be called by Home Assistant administrators,
   like the dashboard and its websocket commands. `all_off` and
-  `scan_new_devices` stay open to every user.
+  `scan_new_devices` stay open to every user (#183, by @joshuashire).
 
 ## [0.17.0] - 2026-12-06
 
