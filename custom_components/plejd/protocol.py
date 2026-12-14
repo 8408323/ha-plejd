@@ -332,11 +332,14 @@ def decode_climate_temperature(cmd: Command) -> tuple[int, float | None] | None:
 
     Only replies (Ack bit set) count: our own read echoes back as [sensor] without it. A
     refused read (no such sensor) is [sensor] alone, and a top-bit value means no reading.
+    A truncated reply is ignored, so it doesn't count as an answer.
     """
     if cmd.command != CMD_TRM_TEMP_READING or not cmd.command_type & TYPE_ACK or not cmd.data:
         return None
-    if len(cmd.data) < 3:
+    if len(cmd.data) == 1:
         return cmd.data[0], None
+    if len(cmd.data) < 3:
+        return None
     raw = cmd.data[1] | (cmd.data[2] << 8)
     return cmd.data[0], None if raw & 0x8000 else raw / 10
 

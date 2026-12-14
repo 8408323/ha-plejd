@@ -683,6 +683,15 @@ def test_decode_climate_temperature_refused_or_invalid_has_no_value():
     assert decode_climate_temperature(invalid) == (0, None)
 
 
+def test_decode_climate_temperature_ignores_a_truncated_reply():
+    from plejd.const import CMD_TRM_TEMP_READING
+    from plejd.protocol import decode_climate_temperature
+
+    # a value byte short: not the refusal ([sensor] alone), so it mustn't drop the last reading
+    truncated = Command(address=9, command_type=0x03, command=CMD_TRM_TEMP_READING, data=bytes([0, 0xE1]))
+    assert decode_climate_temperature(truncated) is None
+
+
 def test_decode_climate_temperature_ignores_echoes_and_other_commands():
     from plejd.const import CMD_TRM_TEMP_READING
     from plejd.protocol import decode_climate_temperature
