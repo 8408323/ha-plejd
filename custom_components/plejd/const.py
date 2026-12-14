@@ -175,7 +175,12 @@ CMD_NOTIFY_EVENTS = 0x002B  # device fault flags (NotifyEvents bitfield)
 CMD_HARDFAULT_REASON = 0x001D  # struct: code(u32 le), line(u16 le), message(ascii)
 CMD_TRM_SETPOINT = 0x045C  # thermostat target temperature: u16le = round(C*10)
 CMD_TRM_MODE = 0x045F  # thermostat operating mode (OperatingMode enum)
-CMD_TRM_TEMP_READING = 0x045B  # temperature reading [sensor] -> u16le C*10
+CMD_TRM_TEMP_READING = 0x045B  # temperature reading: read [sensor] -> reply [sensor, u16le C*10]
+# 0x045B sensor indices, confirmed on two TRM-01 in floor regulation through a GWY-01: 0 is the floor
+# sensor, 1 the built-in room sensor. Neither is sent unprompted. The output-state report's current
+# temperature is the regulating sensor in whole °C, so in floor regulation it is the floor, not the room.
+TRM_SENSOR_FLOOR = 0
+TRM_SENSOR_ROOM = 1
 # Join/leave a room's mesh group (confirmed via a live capture of the app's own "move
 # device to room" action - the device's own address, not its output address, is the
 # command's target). data=[0x01, room_group_address] to leave, +[0x01] appended to join.
