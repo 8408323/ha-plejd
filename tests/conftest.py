@@ -94,7 +94,17 @@ except ImportError:
     class _ConfigEntryAuthFailed(_HomeAssistantError):
         pass
 
+    class _Unauthorized(_HomeAssistantError):
+        def __init__(self, context=None, **kwargs):
+            super().__init__("Unauthorized")
+            self.context = context
+
+    class _UnknownUser(_Unauthorized):
+        pass
+
     _exc.HomeAssistantError = _HomeAssistantError  # type: ignore[attr-defined]
+    _exc.Unauthorized = _Unauthorized  # type: ignore[attr-defined]
+    _exc.UnknownUser = _UnknownUser  # type: ignore[attr-defined]
     _exc.ConfigEntryNotReady = _ConfigEntryNotReady  # type: ignore[attr-defined]
     _exc.ConfigEntryAuthFailed = _ConfigEntryAuthFailed  # type: ignore[attr-defined]
     sys.modules.setdefault("homeassistant.exceptions", _exc)
@@ -148,6 +158,28 @@ except ImportError:
 
     _helpers = types.ModuleType("homeassistant.helpers")
     sys.modules.setdefault("homeassistant.helpers", _helpers)
+
+    _service = types.ModuleType("homeassistant.helpers.service")
+
+    # Mirrors HA: a call with a user must come from an existing admin; calls without one
+    # (automations, scripts) pass. Test calls built without a context count as the latter.
+    def _async_register_admin_service(hass, domain, service, service_func, schema=None):
+        async def _admin_handler(call):
+            context = getattr(call, "context", None)
+            if context is not None and context.user_id:
+                user = await hass.auth.async_get_user(context.user_id)
+                if user is None:
+                    raise _UnknownUser(context=context)
+                if not user.is_admin:
+                    raise _Unauthorized(context=context)
+            result = service_func(call)
+            if inspect.isawaitable(result):
+                await result
+
+        hass.services.async_register(domain, service, _admin_handler, schema)
+
+    _service.async_register_admin_service = _async_register_admin_service  # type: ignore[attr-defined]
+    sys.modules.setdefault("homeassistant.helpers.service", _service)
 
     _aiohttp = types.ModuleType("homeassistant.helpers.aiohttp_client")
 

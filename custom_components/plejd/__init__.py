@@ -11,6 +11,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import device_registry
+from homeassistant.helpers.service import async_register_admin_service
 
 from . import activity, area_sync, dim_binding_ws, panel, remote_profile_ws, room_ws, schedule_ws
 from .add_device import async_add_device
@@ -333,19 +334,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         if not hass.services.has_service(DOMAIN, service):
             hass.services.async_register(DOMAIN, service, handler, schema=schema)
 
-    _register_once(SERVICE_ADD_DEVICE, _async_handle_add_device, _ADD_DEVICE_SCHEMA)
+    # Services that change the Plejd site are admin-only, like the matching websocket
+    # commands and the panel; a non-admin caller gets Unauthorized.
+    def _register_admin_once(service: str, handler, schema) -> None:
+        if not hass.services.has_service(DOMAIN, service):
+            async_register_admin_service(hass, DOMAIN, service, handler, schema)
+
+    _register_admin_once(SERVICE_ADD_DEVICE, _async_handle_add_device, _ADD_DEVICE_SCHEMA)
     _register_once(SERVICE_SCAN_DEVICES, _async_handle_scan_devices)
     _register_once(SERVICE_ALL_OFF, _async_handle_all_off)
-    _register_once(SERVICE_UPDATE_ROOM, _async_handle_update_room, _UPDATE_ROOM_SCHEMA)
-    _register_once(SERVICE_REMOVE_ROOM, _async_handle_remove_room, _REMOVE_ROOM_SCHEMA)
-    _register_once(SERVICE_CREATE_SCENE, _async_handle_create_scene, _CREATE_SCENE_SCHEMA)
-    _register_once(SERVICE_UPDATE_SCENE, _async_handle_update_scene, _UPDATE_SCENE_SCHEMA)
-    _register_once(SERVICE_REMOVE_SCENE, _async_handle_remove_scene, _REMOVE_SCENE_SCHEMA)
-    _register_once(SERVICE_REMOVE_DEVICE, _async_handle_remove_device, _REMOVE_DEVICE_SCHEMA)
-    _register_once(SERVICE_MOVE_DEVICE_TO_ROOM, _async_handle_move_device_to_room, _MOVE_DEVICE_TO_ROOM_SCHEMA)
-    _register_once(SERVICE_CREATE_SCHEDULE, _async_handle_create_schedule, _CREATE_SCHEDULE_SCHEMA)
-    _register_once(SERVICE_UPDATE_SCHEDULE, _async_handle_update_schedule, _UPDATE_SCHEDULE_SCHEMA)
-    _register_once(SERVICE_REMOVE_SCHEDULE, _async_handle_remove_schedule, _REMOVE_SCHEDULE_SCHEMA)
+    _register_admin_once(SERVICE_UPDATE_ROOM, _async_handle_update_room, _UPDATE_ROOM_SCHEMA)
+    _register_admin_once(SERVICE_REMOVE_ROOM, _async_handle_remove_room, _REMOVE_ROOM_SCHEMA)
+    _register_admin_once(SERVICE_CREATE_SCENE, _async_handle_create_scene, _CREATE_SCENE_SCHEMA)
+    _register_admin_once(SERVICE_UPDATE_SCENE, _async_handle_update_scene, _UPDATE_SCENE_SCHEMA)
+    _register_admin_once(SERVICE_REMOVE_SCENE, _async_handle_remove_scene, _REMOVE_SCENE_SCHEMA)
+    _register_admin_once(SERVICE_REMOVE_DEVICE, _async_handle_remove_device, _REMOVE_DEVICE_SCHEMA)
+    _register_admin_once(SERVICE_MOVE_DEVICE_TO_ROOM, _async_handle_move_device_to_room, _MOVE_DEVICE_TO_ROOM_SCHEMA)
+    _register_admin_once(SERVICE_CREATE_SCHEDULE, _async_handle_create_schedule, _CREATE_SCHEDULE_SCHEMA)
+    _register_admin_once(SERVICE_UPDATE_SCHEDULE, _async_handle_update_schedule, _UPDATE_SCHEDULE_SCHEMA)
+    _register_admin_once(SERVICE_REMOVE_SCHEDULE, _async_handle_remove_schedule, _REMOVE_SCHEDULE_SCHEMA)
 
     # Register the sidebar dashboard before starting the coordinator. It's optional, so a
     # failure (e.g. another panel already owns the `plejd` url path) must not abort setup —
