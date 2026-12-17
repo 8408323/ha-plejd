@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.18.1] - 2026-12-17
+
+A maintenance release with no change in behaviour. It clears the repository's
+security advisory for the dashboard's build tool.
+
+### Security
+
+- The dashboard is built with Vite 8.4.4, which fixes GHSA-p4f5-76q4-ffq7
+  (#191). The advisory is about Vite's development server, so installs were
+  never affected: Home Assistant loads the prebuilt `www/panel.js`, which is
+  unchanged.
+
+### Changed
+
+- Development tooling updated: ruff 0.17.7 and cryptography 51.0.1 in
+  `uv.lock` (#187), Dependabot now keeps `uv.lock` up to date (#188), and the
+  CodeQL action 4.39.7 (#190).
+
 ## [0.18.0] - 2026-12-14
 
 ### Added
