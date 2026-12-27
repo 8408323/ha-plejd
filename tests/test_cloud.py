@@ -340,6 +340,55 @@ def test_parse_site_handles_missing_address_and_hardware():
     assert site.title == "Plejd"  # default
 
 
+def _two_output_site(output_settings, listed=("B", "A")):
+    """A two-output device whose devices[] entries are not in hardware output order."""
+    entries = {
+        "A": {"deviceId": "d1", "objectId": "objA", "title": "First output", "outputType": "LIGHT"},
+        "B": {"deviceId": "d1", "objectId": "objB", "title": "Second output", "outputType": "LIGHT"},
+    }
+    return {
+        "plejdMesh": {"cryptoKey": "00" * 16},
+        "devices": [entries[key] for key in listed],
+        "outputAddress": {"d1": {"0": 10, "1": 11}},
+        "outputSettings": output_settings,
+    }
+
+
+def _by_name(site):
+    return {d.name: (d.output_index, d.address) for d in parse_site(site).devices}
+
+
+_RECORDED = [
+    {"deviceId": "d1", "deviceParseId": "objA", "output": 0},
+    {"deviceId": "d1", "deviceParseId": "objB", "output": 1},
+]
+
+
+def test_parse_site_takes_the_output_number_from_output_settings():
+    assert _by_name(_two_output_site(_RECORDED)) == {"First output": (0, 10), "Second output": (1, 11)}
+
+
+def test_parse_site_uses_the_recorded_output_when_only_the_second_output_is_listed():
+    assert _by_name(_two_output_site(_RECORDED, listed=("B",))) == {"Second output": (1, 11)}
+
+
+@pytest.mark.parametrize(
+    "output_settings",
+    [
+        None,
+        "bad",
+        ["bad", {"deviceId": "d1", "deviceParseId": ["objA"], "output": 0}],
+        [{"deviceId": "d1", "deviceParseId": "objA", "output": "0"}],
+        # only one of the two outputs recorded: mixing sources could give both the same number
+        _RECORDED[1:],
+        # both records claim the same output
+        [{**record, "output": 1} for record in _RECORDED],
+    ],
+)
+def test_parse_site_falls_back_to_list_order_without_usable_output_records(output_settings):
+    assert _by_name(_two_output_site(output_settings)) == {"Second output": (0, 10), "First output": (1, 11)}
+
+
 def test_parse_site_captures_output_settings():
     site = parse_site(
         {
