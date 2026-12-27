@@ -838,6 +838,35 @@ def parse_astro_events(site: dict) -> list[PlejdCloudAstroEvent]:
     return events
 
 
+def _output_indexes(raw_devices: list, output_settings: object) -> list[int | None]:
+    """Hardware output number of each devices[] entry, None for an unusable entry."""
+    # devices[] is not listed in hardware output order; outputSettings records each entry's output.
+    recorded: dict[tuple[str, str], int] = {}
+    for setting in output_settings if isinstance(output_settings, list) else []:
+        if not isinstance(setting, dict):
+            continue
+        key = (setting.get("deviceId"), setting.get("deviceParseId"))
+        output = setting.get("output")
+        if all(isinstance(part, str) for part in key) and isinstance(output, int):
+            recorded[key] = output
+
+    by_device: dict[str, list[int]] = {}  # deviceId -> positions in devices[] (one entry per output)
+    for position, info in enumerate(raw_devices):
+        if isinstance(info, dict) and isinstance(info.get("deviceId"), str):
+            by_device.setdefault(info["deviceId"], []).append(position)
+
+    indexes: list[int | None] = [None] * len(raw_devices)
+    for device_id, positions in by_device.items():
+        object_ids = [raw_devices[position].get("objectId") for position in positions]
+        outputs = [recorded.get((device_id, oid)) if isinstance(oid, str) else None for oid in object_ids]
+        # All or nothing per device: mixing recorded numbers with list order could repeat one.
+        if None in outputs or len(set(outputs)) != len(outputs):
+            outputs = list(range(len(positions)))
+        for position, output in zip(positions, outputs, strict=True):
+            indexes[position] = output
+    return indexes
+
+
 def parse_site(site: dict) -> PlejdCloudSite:
     """Parse a getSiteById result into a PlejdCloudSite."""
     mesh = site.get("plejdMesh") or {}
@@ -945,16 +974,12 @@ def parse_site(site: dict) -> PlejdCloudSite:
 
     hardware_by_id = {d.get("deviceId"): d for d in plejd_devices if isinstance(d, dict)}
 
+    output_indexes = _output_indexes(raw_devices, site.get("outputSettings"))
     devices: list[PlejdCloudDevice] = []
-    seen_outputs: dict[str, int] = {}  # deviceId -> next output index (devices[] is one entry per output)
-    for info in raw_devices:
-        if not isinstance(info, dict):
-            continue  # untrusted cloud data: a non-object entry in devices[]
-        device_id = info.get("deviceId")
-        if not isinstance(device_id, str):
-            continue  # untrusted cloud data: a non-string id would also break the sort below
-        output_index = seen_outputs.get(device_id, 0)
-        seen_outputs[device_id] = output_index + 1
+    for info, output_index in zip(raw_devices, output_indexes, strict=True):
+        if output_index is None:
+            continue  # untrusted cloud data: not an object with a string deviceId
+        device_id = info["deviceId"]
         hardware = hardware_by_id.get(device_id, {})
         hardware_id = int(hardware.get("hardwareId") or 0)
         model = HARDWARE_TYPES.get(hardware_id, "Unknown")

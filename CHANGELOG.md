@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- On devices with two outputs, names, rooms and types could be attached to the
+  wrong output, so switching one operated the other. The output number now comes
+  from the site's `outputSettings` rather than the order of `devices[]`.
+  Affected installs will see names move between the two entities of such a
+  device after the site is next refreshed.
+
 ## [0.18.1] - 2026-12-17
 
 A maintenance release with no change in behaviour. It clears the repository's
